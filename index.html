@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0e1113">
 <meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Profile Log</title>
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icon-192.png">
@@ -177,6 +178,8 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
   max-width:min(92vw,420px);padding:10px var(--s4);border-radius:var(--r);background:#2b3237;color:var(--text);
   box-shadow:0 6px 24px rgba(0,0,0,.4);font-size:14px;opacity:0;pointer-events:none;transition:opacity .2s}
 .toast.show{opacity:1}
+body.cover #app,body.cover dialog{visibility:hidden}
+body.cover::after{content:"";position:fixed;inset:0;background:var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%234cc2b0' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4' y='11' width='16' height='10' rx='2'/%3E%3Cpath d='M8 11V7a4 4 0 0 1 8 0v4'/%3E%3C/svg%3E") center/64px no-repeat}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 .spin{animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -191,13 +194,13 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
 'use strict';
 /* ==========================================================================
    Profile Log — single-file, offline, encrypted personal records app.
-   Data: AES-256-GCM, key from PBKDF2-SHA-256 (310k), stored in IndexedDB.
+   Data: AES-256-GCM, key from PBKDF2-SHA-256 (600k), stored in IndexedDB.
    Only reminder rows {id,label,due} are sent to the Apps Script endpoint:
      POST FormData  payload = JSON {token, email, rows:[{id,label,due}], sentAt}
      Expected reply JSON {ok:true}  (or {ok:false, error:"..."})
    ========================================================================== */
 
-const ITER = 310000;
+const ITER = 600000;  // OWASP minimum for PBKDF2-HMAC-SHA256
 const IDLE_MS = 5 * 60 * 1000;
 const CLIPBOARD_MS = 30 * 1000;
 const ATTENTION_DAYS = 60;
@@ -228,9 +231,10 @@ const ICONS = {
   share:'<path d="M4 12v8h16v-8M16 6l-4-4-4 4M12 2v13"/>',
   download:'<path d="M4 12v8h16v-8M8 11l4 4 4-4M12 15V3"/>',
   calendar:'<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
-  x:'<path d="M18 6L6 18M6 6l12 12"/>'
+  x:'<path d="M18 6L6 18M6 6l12 12"/>',
+  wrench:'<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z"/>'
 };
-const CAT_ICONS = ['card','car','key','mail','id','shield','calendar','folder'];
+const CAT_ICONS = ['card','car','wrench','key','mail','id','shield','calendar','folder'];
 const ic = (n, cls='') => `<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]||ICONS.folder}</svg>`;
 
 /* ---------- Helpers ---------- */
@@ -304,18 +308,52 @@ async function openBlob(pw, blob){
 const F = (id, label, type) => ({id, label, type});
 function seedData(email){
   return {
-    v:1,
+    v:2,
     settings:{email, scriptUrl:'', token:token()},
     meta:{created:Date.now(), lastChange:Date.now(), lastBackup:0},
     sync:{lastSentJson:null, lastOk:0, lastError:null},
     categories:[
       {id:'cards', name:'Cards', icon:'card', fields:[F('bank','Bank','text'),F('type','Card type','text'),F('holder','Name on card','text'),F('last4','Last 4 digits','text'),F('number','Card number','secret'),F('cvv','CVV','secret'),F('pin','PIN','secret'),F('expiry','Expiry','watched'),F('notes','Notes','note')]},
-      {id:'vehicles', name:'Vehicles', icon:'car', fields:[F('reg','Registration no.','text'),F('model','Make / model','text'),F('year','Year','text'),F('roadtax','Road tax due','watched'),F('insurance','Insurance expiry','watched'),F('registration','Registration renewal','watched'),F('service','Next service','watched'),F('notes','Notes','note')]},
+      VEHICLES(),
+      MAINTENANCE(),
       {id:'accounts', name:'Accounts', icon:'key', fields:[F('service','Service','text'),F('url','URL','url'),F('username','Username','text'),F('password','Password','secret'),F('codes','2FA / recovery codes','secret'),F('linked','Linked email','text'),F('notes','Notes','note')]},
       {id:'emails', name:'Emails', icon:'mail', fields:[F('address','Address','text'),F('provider','Provider','text'),F('password','Password','secret'),F('recovery','Recovery phone / email','text'),F('notes','Notes','note')]}
     ],
     items:[]
   };
+}
+function VEHICLES(){ return {id:'vehicles', name:'Vehicles', icon:'car', fields:[F('reg','Registration no.','text'),F('model','Make / model','text'),F('year','Year','text'),
+  F('roadtax','Road worthiness renewal','watched'),F('insurance','Insurance renewal','watched'),F('annualfee','Annual fee renewal','watched'),F('notes','Notes','note')]}; }
+function MAINTENANCE(){ return {id:'maintenance', name:'Vehicle maintenance', icon:'wrench', fields:[F('vehicle','Vehicle','text'),F('type','Service type','text'),
+  F('lastdone','Last done','date'),F('odometer','Odometer (km)','text'),F('workshop','Workshop','text'),F('cost','Cost (MVR)','text'),
+  F('nextdue','Next service due','watched'),F('notes','Notes','note')]}; }
+
+/* Upgrades data created by older versions of the app. Only touches fields still at their original names. */
+function migrate(d){
+  let changed = false;
+  if((d.v || 1) < 2){
+    const v = d.categories.find(c => c.id === 'vehicles');
+    if(v){
+      const used = id => d.items.some(i => i.catId === 'vehicles' && i.values[id]);
+      const rename = (id, from, to) => { const f = v.fields.find(x => x.id === id && x.label === from); if(f) f.label = to; };
+      rename('roadtax', 'Road tax due', 'Road worthiness renewal');
+      rename('insurance', 'Insurance expiry', 'Insurance renewal');
+      for(const [id, label] of [['registration','Registration renewal'], ['service','Next service']]){
+        const i = v.fields.findIndex(x => x.id === id && x.label === label);
+        if(i >= 0 && !used(id)) v.fields.splice(i, 1);
+      }
+      if(!v.fields.some(x => x.id === 'annualfee')){
+        const at = v.fields.findIndex(x => x.type === 'note');
+        v.fields.splice(at < 0 ? v.fields.length : at, 0, F('annualfee','Annual fee renewal','watched'));
+      }
+    }
+    if(!d.categories.some(c => c.id === 'maintenance')){
+      const at = d.categories.findIndex(c => c.id === 'vehicles');
+      d.categories.splice(at < 0 ? d.categories.length : at + 1, 0, MAINTENANCE());
+    }
+    d.v = 2; changed = true;
+  }
+  return changed;
 }
 const FIELD_TYPES = {text:'Text', secret:'Secret', date:'Date', watched:'Watched date', url:'Link', note:'Note'};
 
@@ -715,10 +753,18 @@ async function onUnlock(e){
     const blob = await idb.get('vault');
     const r = await openBlob(pw, blob);
     Object.assign(S, {key:r.key, salt:r.salt, iter:r.iter, data:r.data});
+    if(r.iter < ITER) await upgradeKey(pw);
+    if(migrate(S.data)) await persist();
     enterApp();
   }catch{
     unbusy(btn); err.hidden = false; $('#upw').setAttribute('aria-invalid','true'); $('#upw').select();
   }
+}
+async function upgradeKey(pw){
+  // Re-encrypt older vaults with the current iteration count and a fresh salt.
+  S.salt = crypto.getRandomValues(new Uint8Array(16)); S.iter = ITER;
+  S.key = await deriveKey(pw, S.salt, ITER);
+  await persist();
 }
 function enterApp(){
   S.stack = [{view:'home'}]; S.search = ''; S.lastActivity = Date.now();
@@ -899,14 +945,15 @@ function pickImport(){
       <div class="field"><label for="ipw">Backup password</label><input class="input" id="ipw" type="password" autocomplete="current-password" data-autofocus>
       <div class="err" id="ipw-err" hidden>Wrong password for this backup</div></div>
       <div class="btn-row"><button type="button" class="btn" data-dlg-cancel>Cancel</button><button class="btn primary" value="ok">Open backup</button></div>`,
-      async d => { try{ return await openBlob(d.querySelector('#ipw').value, blob); }
+      async d => { try{ const pw = d.querySelector('#ipw').value; const o = await openBlob(pw, blob); o.pw = pw; return o; }
         catch{ d.querySelector('#ipw-err').hidden = false; d.querySelector('#ipw').select(); return false; } });
     if(!r) return;
     const exists = await idb.get('vault');
     if(exists && !await confirmDlg('Replace everything on this phone?', `The backup has ${r.data.items.length} item${r.data.items.length===1?'':'s'}. Everything currently in Profile Log on this phone will be replaced, and the backup’s password becomes your master password.`, 'Replace', true)) return;
     Object.assign(S, {key:r.key, salt:r.salt, iter:r.iter, data:r.data});
     D().sync.lastSentJson = null;
-    await persist();
+    migrate(D());
+    if(r.iter < ITER) await upgradeKey(r.pw); else await persist();
     if(navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     enterApp(); toast('Backup restored');
   };
@@ -964,8 +1011,11 @@ document.addEventListener('input', e => {
 ['pointerdown','keydown','scroll','touchstart'].forEach(ev => addEventListener(ev, () => { S.lastActivity = Date.now(); }, {passive:true}));
 setInterval(() => { if(S.key && Date.now() - S.lastActivity > IDLE_MS) lock(); }, 10000);
 document.addEventListener('visibilitychange', () => {
-  if(document.hidden) S.hiddenAt = Date.now();
-  else if(S.key && S.hiddenAt && Date.now() - S.hiddenAt > IDLE_MS) lock();
+  if(document.hidden){ S.hiddenAt = Date.now(); if(S.key) document.body.classList.add('cover'); }
+  else{
+    if(S.key && S.hiddenAt && Date.now() - S.hiddenAt > IDLE_MS) lock();
+    document.body.classList.remove('cover');
+  }
 });
 
 /* ---------- Offline install ---------- */
