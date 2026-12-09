@@ -1,6 +1,6 @@
 /* Profile Log service worker: lets the app open offline.
    Caches only the app's own files. Never touches your data or the reminder script. */
-const CACHE = 'profile-log-v4';
+const CACHE = 'profile-log-v5';
 const FILES = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png', './icon-maskable-512.png'];
 
 self.addEventListener('install', e => {
