@@ -202,11 +202,20 @@ main{max-width:640px;margin:0 auto;padding:var(--s4) var(--s4) calc(env(safe-are
 .f-val .v.note{white-space:pre-wrap}
 .f-val .v.unset{color:var(--faint)}
 .f-val .iconbtn{width:40px;height:40px;color:var(--muted)}
-.doc-photo{display:flex;align-items:center;gap:var(--s2);margin-top:var(--s2);flex-wrap:wrap}
-.doc-photo .thumb{flex:none;width:76px;height:54px;padding:0;border-radius:8px;border:1px solid var(--line);overflow:hidden;background:var(--surface-2);cursor:pointer}
-.doc-photo .thumb img{width:100%;height:100%;object-fit:cover;display:block}
-.doc-photo .meta{flex:1;min-width:120px;font-size:12.5px;color:var(--faint)}
-.doc-photo .btn{flex:none}
+.docs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s2);margin-bottom:var(--s4)}
+.doc-card{display:flex;flex-direction:column;min-width:0;border-radius:var(--r-lg);background:var(--surface);border:1px solid var(--line);overflow:hidden}
+.doc-card .pic{display:grid;place-items:center;width:100%;aspect-ratio:4/3;padding:0;border:0;border-bottom:1px solid var(--line);background:var(--surface-2);color:var(--faint);cursor:pointer}
+.doc-card .pic img{width:100%;height:100%;object-fit:cover;display:block}
+.doc-card .pic.noimg{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:11.5px;font-weight:600}
+.doc-card .pic.noimg:hover{color:var(--text)}
+.doc-card .body{display:flex;flex-direction:column;align-items:center;gap:2px;padding:10px 6px 10px;text-align:center}
+.doc-card .k{font-size:12px;font-weight:650;color:var(--muted)}
+.doc-card .days{display:flex;flex-direction:column;align-items:center;line-height:1.1;margin-top:2px}
+.doc-card .days b{font-size:24px;font-weight:800;font-variant-numeric:tabular-nums}
+.doc-card .days span{font-size:11.5px;color:var(--muted)}
+.doc-card.warn .days b{color:var(--warn)} .doc-card.danger .days b{color:var(--danger)} .doc-card.none .days b{font-size:15px;color:var(--faint);padding:5px 0}
+.doc-card .date{font-size:11px;color:var(--faint)}
+.doc-card .btn{margin-top:8px;width:100%;min-height:36px;padding:0 4px;font-size:12.5px}
 .photo-full{display:block;width:100%;max-height:70vh;object-fit:contain;border-radius:10px;background:#000;margin:var(--s2) 0}
 .f-val .iconbtn:hover{color:var(--text)}
 
@@ -784,9 +793,12 @@ function viewItem(id){
       <div class="meta"><span>${esc(c.name)}</span>${d ? `<span class="chip ${d.cls}">${esc(nd.f.label)} · ${d.long}</span>` : ''}</div>
       ${it.reminderLabel ? `<div class="meta">Email label: “${esc(it.reminderLabel)}”</div>` : ''}</div></div>
     ${(() => {
-      const shown = c.fields.filter(f => it.values[f.id] || f.type === 'watched');
-      const empty = c.fields.filter(f => !it.values[f.id] && f.type !== 'watched');
-      return `<ul class="fields">${shown.map(f => `<li><div class="f-label">${esc(f.label)}</div><div class="f-val">${fieldValueHtml(it, f)}</div>${hasPhotoSlot(it, f) ? photoHtml(it, f) : ''}</li>`).join('')}
+      const docs = (PHOTO_FIELDS[it.catId] ? VEH_CARD_ORDER : []).map(id => c.fields.find(f => f.id === id)).filter(Boolean);
+      const rest = c.fields.filter(f => !docs.includes(f));
+      const shown = rest.filter(f => it.values[f.id] || f.type === 'watched');
+      const empty = rest.filter(f => !it.values[f.id] && f.type !== 'watched');
+      return (docs.length ? `<div class="docs">${docs.map(f => docCard(it, f)).join('')}</div>` : '') +
+        `<ul class="fields">${shown.map(f => `<li><div class="f-label">${esc(f.label)}</div><div class="f-val">${fieldValueHtml(it, f)}</div></li>`).join('')}
         ${empty.length ? `<li><button class="btn ghost small" style="padding:0" data-act="edit-item" data-id="${it.id}">${ic('plus')} Add ${esc(empty.slice(0,3).map(f => f.label.toLowerCase()).join(', '))}${empty.length > 3 ? ` +${empty.length-3} more` : ''}</button></li>` : ''}</ul>`;
     })()}
     <section class="section" aria-labelledby="log-h">
@@ -1088,13 +1100,22 @@ function setPhoto(it, fId, data){
   it.photos = it.photos || {};
   if(data) it.photos[fId] = {data, date:it.values[fId] || '', added:todayStr()}; else delete it.photos[fId];
 }
-function photoHtml(it, f){
-  const ph = (it.photos || {})[f.id];
-  return `<div class="doc-photo">${ph
-    ? `<button type="button" class="thumb" data-act="photo-view" data-f="${f.id}" aria-label="View ${esc(f.label)} photo"><img src="${ph.data}" alt=""></button>
-       <span class="meta">Added ${fmtDate(ph.added)}${ph.date ? ` · for ${fmtDate(ph.date)}` : ''}</span>
-       <button class="btn small" data-act="photo-add" data-f="${f.id}">${ic('camera')} Replace</button>`
-    : `<button class="btn small ghost" data-act="photo-add" data-f="${f.id}">${ic('camera')} Add photo</button>`}</div>`;
+/* Vehicle document card: photo on top, days remaining underneath, then Renewed. */
+function docCard(it, f){
+  const meta = VEH_FIELDS.find(x => x.id === f.id) || {short:f.label, icon:'calendar'};
+  const ph = (it.photos || {})[f.id], v = it.values[f.id], d = v && dueInfo(v);
+  const days = !v ? `<b>Not set</b>`
+    : d.n < 0 ? `<b>${-d.n}</b><span>day${d.n === -1 ? '' : 's'} overdue</span>`
+    : d.n === 0 ? `<b>0</b><span>due today</span>`
+    : `<b>${d.n}</b><span>day${d.n === 1 ? '' : 's'} left</span>`;
+  return `<div class="doc-card ${!v ? 'none' : d.cls}" data-f="${f.id}">
+    ${ph ? `<button type="button" class="pic" data-act="photo-view" data-f="${f.id}" aria-label="View ${esc(meta.short)} photo"><img src="${ph.data}" alt=""></button>`
+         : `<button type="button" class="pic noimg" data-act="photo-add" data-f="${f.id}" aria-label="Add ${esc(meta.short)} photo">${ic('camera')}<span>Add photo</span></button>`}
+    <div class="body"><span class="k">${esc(meta.short)}</span>
+      <span class="days">${days}</span>
+      ${v ? `<span class="date">${fmtDate(v)}</span>` : ''}
+      <button class="btn small" data-act="${v ? 'renew' : 'edit-item'}" data-f="${f.id}" data-id="${it.id}">${v ? 'Renewed' : 'Set date'}</button></div>
+  </div>`;
 }
 function pickPhotoFile(){
   return new Promise(res => {
@@ -1105,6 +1126,7 @@ function pickPhotoFile(){
 async function photoAdd(fId){
   const it = item(cur().id); const f = cat(it.catId).fields.find(x => x.id === fId);
   const file = await pickPhotoFile(); if(!file) return;
+  if(!S.key || item(it.id) !== it){ toast('Profile Log locked before the photo was saved. Unlock and add it again.'); return; }
   try{
     const had = !!(it.photos || {})[fId];
     setPhoto(it, fId, await shrinkPhoto(file)); it.updated = Date.now();
@@ -1118,8 +1140,9 @@ async function photoView(fId){
   const r = await openDialog(`<h2 id="dlg-title">${esc(f.label)}</h2>
     <img class="photo-full" src="${ph.data}" alt="Photo of ${esc(f.label)}">
     <p>Added ${fmtDate(ph.added)}${ph.date ? ` for the renewal due ${fmtDate(ph.date)}` : ''}.</p>
-    <div class="btn-row"><button class="btn danger" value="remove">${ic('trash')} Remove</button><button type="button" class="btn primary" data-dlg-cancel>Close</button></div>`,
+    <div class="btn-row"><button class="btn danger" value="remove">${ic('trash')} Remove</button><button class="btn" value="replace">${ic('camera')} Replace</button><button type="button" class="btn primary" data-dlg-cancel>Close</button></div>`,
     (d, sub) => sub && sub.value);
+  if(r === 'replace') return photoAdd(fId);
   if(r !== 'remove') return;
   if(!await confirmDlg('Remove this photo?', `The ${f.label.toLowerCase()} photo will be deleted from this phone.`, 'Remove', true)) return;
   setPhoto(it, fId, null); it.updated = Date.now(); await save(); render(); toast('Photo removed');
