@@ -871,7 +871,7 @@ function viewSettings(){
   const rows = reminderRows();
   return `<div class="view">` + appbar('Settings') + `<main><div class="form">
     <section class="card" aria-labelledby="rem-h"><h3 id="rem-h">${ic('mail')} Reminder emails</h3>
-      <p>Only item labels and due dates are sent to your Apps Script. Nothing else leaves this phone.</p>
+      <p>Your Apps Script gets item labels and due dates for reminders, and your backup, which is encrypted with your master password before it leaves this phone.</p>
       <div class="form">
         <div class="field"><label for="s_email">Send reminders to</label>
           <input class="input" id="s_email" type="email" inputmode="email" value="${esc(st.email)}" autocomplete="email"></div>
@@ -889,8 +889,12 @@ function viewSettings(){
         <div class="hint" style="margin:0">${rows.length} watched date${rows.length===1?'':'s'} will be sent.</div>
       </div></section>
     <section class="card" aria-labelledby="bk-h"><h3 id="bk-h">${ic('share')} Backup</h3>
-      <p>${m.lastBackup ? `Last backup: ${fmtTime(m.lastBackup)}.` : 'No backup yet.'} The backup file is encrypted and needs your master password to open.</p>
+      <p>${m.lastBackup ? `Last backup: ${fmtTime(m.lastBackup)}${m.lastBackupWhere === 'drive' ? ' (Google Drive)' : ''}.` : 'No backup yet.'}
+        ${st.scriptUrl ? 'Backups go to <b>one file</b> in your Google Drive, “Profile Log backup.json”. Each backup replaces it, so you never collect old copies.' : 'Connect the reminder script above to keep your backup in one Google Drive file. Until then, each backup is saved on this phone.'}
+        The backup is encrypted and needs your master password to open.</p>
       <div class="btn-row"><button class="btn primary" data-act="backup">${ic('share')} Back up now</button>
+        ${st.scriptUrl ? `<button class="btn" data-act="restore-drive">${ic('download')} Restore from Drive</button>` : ''}</div>
+      <div class="btn-row">${st.scriptUrl ? `<button class="btn" data-act="backup-download">${ic('share')} Save a copy on this phone</button>` : ''}
         <button class="btn" data-act="import">${ic('download')} Restore from file</button></div></section>
     <section class="card" aria-labelledby="sec-h"><h3 id="sec-h">${ic('shield')} Security</h3>
       <p>The app locks itself after 5 minutes without use. Copied secrets are cleared from the clipboard after 30 seconds.</p>
@@ -1003,7 +1007,10 @@ function openDialog(html, onSubmit){
       if(out !== undefined && out !== false) closeDialog(out);
     });
     d.querySelectorAll('[data-dlg-cancel]').forEach(b => b.addEventListener('click', () => closeDialog(null)));
-    d.addEventListener('close', () => { if(dlgResolve){ const r = dlgResolve; dlgResolve = null; r(null); } }, {once:true});
+    // Cancel only THIS dialog, and only when it is really closed: the close event of the previous dialog can
+    // arrive after this one has opened, and must not cancel it.
+    const onClose = () => { if(d.open) return; d.removeEventListener('close', onClose); if(dlgResolve === res){ dlgResolve = null; res(null); } };
+    d.addEventListener('close', onClose);
     d.showModal();
     const f = d.querySelector('[data-autofocus]'); if(f) f.focus();
   });
@@ -1133,11 +1140,41 @@ async function saveSettings(){
   await save(); render(); toast('Settings saved');
 }
 
-/* ---------- Backup / restore ---------- */
+/* ---------- Backup / restore ----------
+   With the reminder script connected, a backup goes to ONE file in your Google Drive
+   ("Profile Log backup.json"), replaced every time. Without it, the phone saves a copy instead.
+   Either way the backup is the encrypted vault: it needs the master password to open. */
+async function scriptCall(payload){
+  const st = D().settings, fd = new FormData();
+  fd.append('payload', JSON.stringify(Object.assign({token:st.token}, payload)));
+  let r; try{ r = await fetch(st.scriptUrl, {method:'POST', body:fd}); }catch{ throw new Error('Can’t reach your Google script. Check your internet connection.'); }
+  const j = await r.json().catch(() => null);
+  if(!r.ok || !j || j.ok !== true) throw new Error((j && j.error) || `Server replied ${r.status}`);
+  return j;
+}
 async function backup(){
-  const blob = await idb.get('vault'); const text = JSON.stringify(blob); const day = todayStr();
-  let file = new File([text], `profile-log-backup-${day}.json`, {type:'application/json'});
-  if(navigator.canShare && !navigator.canShare({files:[file]})) file = new File([text], `profile-log-backup-${day}.txt`, {type:'text/plain'});
+  if(!D().settings.scriptUrl) return backupDownload();
+  if(S.backingUp) return;
+  S.backingUp = true; toast('Saving backup to Google Drive…');
+  const before = {at:D().meta.lastBackup, where:D().meta.lastBackupWhere};
+  try{
+    // stamp first, so the copy in Drive is exactly what is on the phone
+    D().meta.lastBackup = Date.now(); D().meta.lastBackupWhere = 'drive'; await persist();
+    await scriptCall({action:'backup-save', backup:JSON.stringify(await idb.get('vault'))});
+    render(); toast('Backup saved to Google Drive');
+  }catch(e){
+    D().meta.lastBackup = before.at; D().meta.lastBackupWhere = before.where; await persist();
+    const msg = String(e.message || e);
+    const unknown = /Rows missing/.test(msg);
+    if(await confirmDlg('Couldn’t save to Google Drive', unknown
+        ? 'Your Google script is the older version without backups. Paste the new Code.gs and deploy a new version (see the README). Save a copy on this phone for now?'
+        : msg + ' Save a copy on this phone instead?', 'Save a copy')) await backupDownload();
+  }finally{ S.backingUp = false; }
+}
+async function backupDownload(){
+  const text = JSON.stringify(await idb.get('vault'));
+  let file = new File([text], 'profile-log-backup.json', {type:'application/json'});
+  if(navigator.canShare && !navigator.canShare({files:[file]})) file = new File([text], 'profile-log-backup.txt', {type:'text/plain'});
   let done = false;
   if(navigator.canShare && navigator.canShare({files:[file]})){
     try{ await navigator.share({files:[file], title:'Profile Log backup'}); done = true; }
@@ -1147,16 +1184,28 @@ async function backup(){
     const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name;
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   }
-  D().meta.lastBackup = Date.now(); await persist(); render(); toast('Backup saved');
+  D().meta.lastBackup = Date.now(); D().meta.lastBackupWhere = 'file';
+  await persist(); render(); toast('Backup copy saved');
+}
+async function restoreDrive(){
+  let j; try{ toast('Getting your backup from Google Drive…'); j = await scriptCall({action:'backup-load'}); }
+  catch(e){ toast(String(e.message || e)); return; }
+  let blob; try{ blob = JSON.parse(j.backup); }catch{ blob = null; }
+  await restoreBlob(blob, j.savedAt ? `Backup from ${fmtTime(Date.parse(j.savedAt))}. ` : '');
 }
 function pickImport(){
   const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.json,.txt,application/json,text/plain';
   inp.onchange = async () => {
     const file = inp.files[0]; if(!file) return;
     let blob; try{ blob = JSON.parse(await file.text()); }catch{ blob = null; }
+    await restoreBlob(blob, '');
+  };
+  inp.click();
+}
+async function restoreBlob(blob, intro){
     if(!blob || blob.app !== 'profile-log' || !blob.ct){ toast('That isn’t a Profile Log backup file'); return; }
     const r = await openDialog(`<h2 id="dlg-title">Restore backup</h2>
-      <p>Enter the master password that was used when this backup was made.</p>
+      <p>${esc(intro)}Enter the master password that was used when this backup was made.</p>
       <div class="field"><label for="ipw">Backup password</label><input class="input" id="ipw" type="password" autocomplete="current-password" data-autofocus>
       <div class="err" id="ipw-err" hidden>Wrong password for this backup</div></div>
       <div class="btn-row"><button type="button" class="btn" data-dlg-cancel>Cancel</button><button class="btn primary" value="ok">Open backup</button></div>`,
@@ -1171,8 +1220,6 @@ function pickImport(){
     if(r.iter < ITER) await upgradeKey(r.pw); else await persist();
     if(navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     enterApp(); toast('Backup restored');
-  };
-  inp.click();
 }
 
 /* ---------- Event wiring ---------- */
@@ -1213,6 +1260,8 @@ document.addEventListener('click', async e => {
     case 'save-settings': saveSettings(); break;
     case 'sync': syncNow(true); break;
     case 'backup': backup(); break;
+    case 'backup-download': backupDownload(); break;
+    case 'restore-drive': restoreDrive(); break;
     case 'import': pickImport(); break;
   }
 });
